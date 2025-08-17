@@ -1,0 +1,187 @@
+### Código Principal (scripts/security_monitor.sh):
+```bash
+#!/bin/bash
+# Linux Security Monitoring System
+# Autor: Ricardo Hervey Estrada García
+
+# Configuración
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_FILE="$SCRIPT_DIR/../config/monitoring_rules.conf"
+LOG_FILE="/var/log/security_monitor.log"
+ALERT_SCRIPT="$SCRIPT_DIR/alert_system.sh"
+
+# Colores para output
+RED='\033[0;31m'
+YELLOW='\033[1;33m'
+GREEN='\033[0;32m'
+NC='\033[0m' # No Color
+
+# Función de logging
+log_event() {
+    local level=$1
+    local message=$2
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [$level] $message" | tee -a $LOG_FILE
+}
+
+# Función para verificar intentos de SSH fallidos
+check_ssh_failures() {
+    local threshold=5
+    local timeframe=300  # 5 minutos
+    
+    log_event "INFO" "Verificando intentos de SSH fallidos..."
+    
+    # Buscar intentos fallidos en los últimos 5 minutos
+    recent_failures=$(journalctl -u ssh -S "$(date -d '5 minutes ago' '+%Y-%m-%d %H:%M:%S')" | \
+                     grep "authentication failure" | wc -l)
+    
+    if [ $recent_failures -gt $threshold ]; then
+        log_event "ALERT" "CRITICAL: $recent_failures intentos de SSH fallidos detectados"
+        
+        # Obtener IPs sospechosas
+        suspicious_ips=$(journalctl -u ssh -S "$(date -d '5 minutes ago' '+%Y-%m-%d %H:%M:%S')" | \
+                        grep "authentication failure" | \
+                        grep -oE 'rhost=[0-9.]+' | \
+                        cut -d= -f2 | sort | uniq -c | sort -nr)
+        
+        echo -e "${RED}IPs sospechosas:${NC}"
+        echo "$suspicious_ips"
+        
+        # Enviar alerta
+        $ALERT_SCRIPT "SSH_BRUTE_FORCE" "$recent_failures intentos fallidos desde: $suspicious_ips"
+        
+        return 1
+    else
+        log_event "INFO" "SSH: $recent_failures intentos fallidos (normal)"
+        return 0
+    fi
+}
+
+# Función para verificar logins exitosos sospechosos
+check_suspicious_logins() {
+    log_event "INFO" "Verificando logins sospechosos..."
+    
+    # Buscar logins fuera del horario normal (22:00 - 06:00)
+    suspicious_logins=$(journalctl -S "$(date -d '1 hour ago' '+%Y-%m-%d %H:%M:%S')" | \
+                       grep "session opened" | \
+                       awk -v current_hour="$(date +%H)" '
+                       BEGIN { suspicious = 0 }
+                       $3 >= "22:00" || $3 <= "06:00" { suspicious++ }
+                       END { print suspicious }')
+    
+    if [ $suspicious_logins -gt 0 ]; then
+        log_event "ALERT" "WARNING: $suspicious_logins logins fuera del horario normal"
+        
+        # Detalles de los logins sospechosos
+        journalctl -S "$(date -d '1 hour ago' '+%Y-%m-%d %H:%M:%S')" | \
+        grep "session opened" | \
+        awk '$3 >= "22:00" || $3 <= "06:00"' | \
+        while read line; do
+            log_event "DETAIL" "Login sospechoso: $line"
+        done
+        
+        $ALERT_SCRIPT "SUSPICIOUS_LOGIN" "$suspicious_logins logins fuera de horario"
+    fi
+}
+
+# Función para verificar cambios en archivos críticos
+check_critical_files() {
+    local critical_files=(
+        "/etc/passwd"
+        "/etc/shadow"
+        "/etc/sudoers"
+        "/etc/ssh/sshd_config"
+        "/etc/hosts"
+    )
+    
+    log_event "INFO" "Verificando integridad de archivos críticos..."
+    
+    for file in "${critical_files[@]}"; do
+        if [ -f "$file" ]; then
+            # Verificar modificaciones recientes (últimos 10 minutos)
+            if [ $(find "$file" -mmin -10 2>/dev/null | wc -l) -gt 0 ]; then
+                log_event "ALERT" "CRITICAL: Archivo crítico modificado: $file"
+                
+                # Obtener información del cambio
+                file_info=$(stat "$file" | grep -E "(Modify|Access|Change)")
+                log_event "DETAIL" "Información del archivo: $file_info"
+                
+                $ALERT_SCRIPT "FILE_MODIFICATION" "Archivo crítico modificado: $file"
+            fi
+        fi
+    done
+}
+
+# Función para verificar procesos sospechosos
+check_suspicious_processes() {
+    local suspicious_commands=(
+        "nc"
+        "netcat" 
+        "wget.*http"
+        "curl.*http"
+        "python.*socket"
+        "perl.*socket"
+        "nmap"
+        "masscan"
+    )
+    
+    log_event "INFO" "Verificando procesos sospechosos..."
+    
+    for cmd in "${suspicious_commands[@]}"; do
+        suspicious_procs=$(ps aux | grep -E "$cmd" | grep -v grep | wc -l)
+        
+        if [ $suspicious_procs -gt 0 ]; then
+            log_event "ALERT" "WARNING: Proceso sospechoso detectado: $cmd"
+            
+            # Detalles del proceso
+            ps aux | grep -E "$cmd" | grep -v grep | while read line; do
+                log_event "DETAIL" "Proceso: $line"
+            done
+            
+            $ALERT_SCRIPT "SUSPICIOUS_PROCESS" "Proceso sospechoso: $cmd"
+        fi
+    done
+}
+
+# Función para verificar conexiones de red sospechosas
+check_network_connections() {
+    log_event "INFO" "Verificando conexiones de red..."
+    
+    # Buscar conexiones en puertos no estándar
+    suspicious_connections=$(netstat -tulpn | \
+                           awk '$1=="tcp" && $4 !~ /:22$|:80$|:443$|:53$/ && $6=="LISTEN"' | \
+                           wc -l)
+    
+    if [ $suspicious_connections -gt 0 ]; then
+        log_event "ALERT" "WARNING: $suspicious_connections conexiones en puertos no estándar"
+        
+        netstat -tulpn | \
+        awk '$1=="tcp" && $4 !~ /:22$|:80$|:443$|:53$/ && $6=="LISTEN"' | \
+        while read line; do
+            log_event "DETAIL" "Conexión: $line"
+        done
+        
+        $ALERT_SCRIPT "SUSPICIOUS_NETWORK" "$suspicious_connections conexiones no estándar"
+    fi
+}
+
+# Función principal
+main() {
+    log_event "INFO" "=== Iniciando monitoreo de seguridad ==="
+    
+    echo -e "${GREEN}Linux Security Monitor - Iniciando verificaciones...${NC}"
+    
+    # Ejecutar todas las verificaciones
+    check_ssh_failures
+    check_suspicious_logins
+    check_critical_files
+    check_suspicious_processes
+    check_network_connections
+    
+    log_event "INFO" "=== Monitoreo completado ==="
+    echo -e "${GREEN}Monitoreo completado. Ver log: $LOG_FILE${NC}"
+}
+
+# Ejecutar si es llamado directamente
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi
