@@ -1,0 +1,76 @@
+#!/bin/bash
+# Sistema de Alertas para Security Monitor
+# Autor: Ricardo Hervey Estrada García
+
+ALERT_TYPE=$1
+ALERT_MESSAGE=$2
+TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
+HOSTNAME=$(hostname)
+
+# Configuración de email (opcional)
+EMAIL_RECIPIENT="admin@empresa.com"
+EMAIL_SUBJECT="[SECURITY ALERT] $HOSTNAME - $ALERT_TYPE"
+
+# Función para enviar alerta por email
+send_email_alert() {
+    local subject=$1
+    local message=$2
+    
+    # Usar mail si está disponible
+    if command -v mail &> /dev/null; then
+        echo "[$TIMESTAMP] $message" | mail -s "$subject" "$EMAIL_RECIPIENT"
+        echo "Email enviado a: $EMAIL_RECIPIENT"
+    else
+        echo "Comando 'mail' no disponible. Installar mailutils"
+    fi
+}
+
+# Función para log de alertas
+log_alert() {
+    local alert_log="/var/log/security_alerts.log"
+    echo "[$TIMESTAMP] [$ALERT_TYPE] $ALERT_MESSAGE" >> "$alert_log"
+}
+
+# Función para notificación en consola
+console_notification() {
+    echo "🚨 ALERTA DE SEGURIDAD 🚨"
+    echo "Hora: $TIMESTAMP"
+    echo "Host: $HOSTNAME"
+    echo "Tipo: $ALERT_TYPE"
+    echo "Mensaje: $ALERT_MESSAGE"
+    echo "================================"
+}
+
+# Función principal
+main() {
+    if [ $# -ne 2 ]; then
+        echo "Uso: $0 <TIPO_ALERTA> <MENSAJE>"
+        exit 1
+    fi
+    
+    # Log de la alerta
+    log_alert
+    
+    # Notificación en consola
+    console_notification
+    
+    # Enviar email si está configurado
+    if [ ! -z "$EMAIL_RECIPIENT" ]; then
+        send_email_alert "$EMAIL_SUBJECT" "$ALERT_MESSAGE"
+    fi
+    
+    # Acciones específicas según el tipo de alerta
+    case $ALERT_TYPE in
+        "SSH_BRUTE_FORCE")
+            echo "Considerando bloquear IPs sospechosas..."
+            ;;
+        "FILE_MODIFICATION")
+            echo "Verificar integridad del sistema..."
+            ;;
+        "SUSPICIOUS_PROCESS")
+            echo "Investigar proceso sospechoso..."
+            ;;
+    esac
+}
+
+main "$@"
